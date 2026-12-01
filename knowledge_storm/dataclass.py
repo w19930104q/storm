@@ -2,10 +2,28 @@ import dspy
 import numpy as np
 import re
 import threading
+from enum import Enum
 from typing import Set, Dict, List, Optional, Union, Tuple
 
 from .encoder import Encoder
 from .interface import Information
+
+
+class EvidenceLevel(Enum):
+    """Evidence quality classification shared across chat QA and report export.
+
+    DIRECT_SOURCE: the Information URL points to an original/primary source with
+        substantive snippet content that directly supports a factual claim.
+    SECONDARY_SUMMARY: the Information contains relevant content but the source is
+        a secondary aggregation, encyclopedia, or summary rather than a primary
+        authority.
+    NO_SOURCE: the Information has no verifiable URL or its snippet content is
+        too thin to constitute independent evidence.
+    """
+
+    DIRECT_SOURCE = "direct_source"
+    SECONDARY_SUMMARY = "secondary_summary"
+    NO_SOURCE = "no_source"
 
 
 class ConversationTurn:
@@ -786,10 +804,51 @@ class KnowledgeBase:
         conv_turn: ConversationTurn,
         allow_create_new_node: bool = False,
         insert_under_root: bool = False,
+        min_evidence_level: EvidenceLevel = EvidenceLevel.SECONDARY_SUMMARY,
     ):
         if conv_turn is None:
             return
         info_to_insert = list(conv_turn.cited_info.values())
+        if info_to_insert and min_evidence_level is not None:
+            filtered_info_to_insert = []
+            for info in info_to_insert:
+                level = self.evaluate_evidence_level(info)
+                info.meta["evidence_level"] = level.value
+                if self._level_meets(min_evidence_level, level):
+                    filtered_info_to_insert.append(info)
+            if not filtered_info_to_insert and info_to_insert:
+                insufficient_msg = (
+                    "Based on the available information, there is insufficient "
+                    "evidence to provide a confident answer. "
+                )
+                if conv_turn.utterance_type in [
+                    "Potential Answer",
+                    "Further Details",
+                ]:
+                    conv_turn.raw_utterance = (
+                        insufficient_msg + conv_turn.raw_utterance
+                    )
+                    conv_turn.utterance = (
+                        insufficient_msg + conv_turn.utterance
+                    )
+                conv_turn.cited_info = {}
+                info_to_insert = []
+            else:
+                info_to_insert = filtered_info_to_insert
+                surviving_indices = set()
+                for info in filtered_info_to_insert:
+                    for old_idx, orig_info in list(conv_turn.cited_info.items()):
+                        if orig_info is info:
+                            surviving_indices.add(old_idx)
+                for old_idx in list(conv_turn.cited_info.keys()):
+                    if old_idx not in surviving_indices:
+                        conv_turn.utterance = re.sub(
+                            rf"\[{old_idx}\]", "", conv_turn.utterance
+                        )
+                        conv_turn.raw_utterance = re.sub(
+                            rf"\[{old_idx}\]", "", conv_turn.raw_utterance
+                        )
+                        del conv_turn.cited_info[old_idx]
         if insert_under_root:
             for info in info_to_insert:
                 self.insert_information(path=self.root.name, information=info)
@@ -847,3 +906,85 @@ class KnowledgeBase:
 
     def to_report(self):
         return self.article_generation_module(knowledge_base=self)
+
+    def evaluate_evidence_level(self, information: Information) -> EvidenceLevel:
+        """Classify a single Information item by evidence quality.
+
+        Uses heuristics based on URL presence, snippet length, and known summary-domain
+        patterns.  This method is intentionally deterministic so that chat and report
+        apply the *same* threshold without depending on the frontend or an extra LLM
+        round-trip.
+        """
+        if not information.url or not information.url.strip():
+            return EvidenceLevel.NO_SOURCE
+        if not information.snippets or all(
+            not s or not s.strip() for s in information.snippets
+        ):
+            return EvidenceLevel.NO_SOURCE
+
+        combined_snippets = " ".join(information.snippets)
+        word_count = len(combined_snippets.split())
+        if word_count < 10:
+            return EvidenceLevel.NO_SOURCE
+
+        # Domains / patterns that are typically secondary / aggregator sources.
+        secondary_patterns = [
+            "wikipedia.org",
+            "britannica.com",
+            "encyclopedia.com",
+            "summary",
+            "abstract",
+            "overview of",
+            "this article summarizes",
+        ]
+        url_lower = information.url.lower()
+        for pattern in secondary_patterns:
+            if pattern in url_lower:
+                return EvidenceLevel.SECONDARY_SUMMARY
+
+        return EvidenceLevel.DIRECT_SOURCE
+
+    def evaluate_all_evidence(self) -> Dict[int, EvidenceLevel]:
+        """Evaluate evidence level for every Information item in the KB.
+
+        Returns a mapping from citation_uuid -> EvidenceLevel.  Callers (chat QA
+        and report generation) consult this mapping to apply a consistent evidence
+        bar.
+        """
+        return {
+            uuid: self.evaluate_evidence_level(info)
+            for uuid, info in self.info_uuid_to_info_dict.items()
+        }
+
+    def get_cited_info_filtered(
+        self,
+        cited_info: Dict[int, Information],
+        min_level: EvidenceLevel = EvidenceLevel.SECONDARY_SUMMARY,
+    ) -> Dict[int, Information]:
+        """Return only those cited_info entries that meet *min_level*.
+
+        Both the chat answer path and the report path use this single filter so that
+        answer attitude, citation count, and exported body are governed by one
+        consistent evidence bar.
+        """
+        evidence_map = self.evaluate_all_evidence()
+        filtered: Dict[int, Information] = {}
+        for idx, info in cited_info.items():
+            uuid = info.citation_uuid
+            if uuid == -1:
+                continue
+            level = evidence_map.get(uuid, EvidenceLevel.NO_SOURCE)
+            if self._level_meets(min_level, level):
+                filtered[idx] = info
+        return filtered
+
+    @staticmethod
+    def _level_meets(threshold: EvidenceLevel, actual: EvidenceLevel) -> bool:
+        """True when *actual* is at least as strong as *threshold*."""
+        order = {
+            EvidenceLevel.NO_SOURCE: 0,
+            EvidenceLevel.SECONDARY_SUMMARY: 1,
+            EvidenceLevel.DIRECT_SOURCE: 2,
+        }
+        return order.get(actual, 0) >= order.get(threshold, 0)
+

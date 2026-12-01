@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Set, Union
 
 from .collaborative_storm_utils import clean_up_section
-from ...dataclass import KnowledgeBase, KnowledgeNode
+from ...dataclass import EvidenceLevel, KnowledgeBase, KnowledgeNode
 
 
 class ArticleGenerationModule(dspy.Module):
@@ -22,11 +22,16 @@ class ArticleGenerationModule(dspy.Module):
         all_citation_index: Set[int],
         knowledge_base: KnowledgeBase,
         max_words: int = 4000,
+        min_evidence_level: EvidenceLevel = EvidenceLevel.SECONDARY_SUMMARY,
     ):
+        evidence_map = knowledge_base.evaluate_all_evidence()
         information = []
         cur_word_count = 0
         for index in sorted(list(all_citation_index)):
             info = knowledge_base.info_uuid_to_info_dict[index]
+            level = evidence_map.get(index, EvidenceLevel.NO_SOURCE)
+            if not knowledge_base._level_meets(min_evidence_level, level):
+                continue
             snippet = info.snippets[0]
             info_text = f"[{index}]: {snippet} (Question: {info.meta['question']}. Query: {info.meta['query']})"
             cur_snippet_length = len(info_text.split())
