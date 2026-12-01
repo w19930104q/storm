@@ -522,6 +522,7 @@ class CoStormRunner:
         self.encoder = Encoder()
         self.conversation_history = []
         self.warmstart_conv_archive = []
+        self.knowledge_base_snapshots = {}
         self.knowledge_base = KnowledgeBase(
             topic=self.runner_argument.topic,
             knowledge_base_lm=self.lm_config.knowledge_base_lm,
@@ -537,6 +538,29 @@ class CoStormRunner:
             callback_handler=callback_handler,
         )
 
+    def _save_knowledge_base_snapshot(self):
+        turn_count = len(self.conversation_history)
+        self.knowledge_base_snapshots[turn_count] = self.knowledge_base.to_dict()
+
+    def rollback_to_turn(self, target_turn_count: int):
+        if target_turn_count not in self.knowledge_base_snapshots:
+            available = sorted(self.knowledge_base_snapshots.keys())
+            raise ValueError(
+                f"No knowledge base snapshot for turn count {target_turn_count}. "
+                f"Available snapshots: {available}"
+            )
+        self.conversation_history = self.conversation_history[:target_turn_count]
+        self.knowledge_base = KnowledgeBase.from_dict(
+            data=self.knowledge_base_snapshots[target_turn_count],
+            knowledge_base_lm=self.lm_config.knowledge_base_lm,
+            node_expansion_trigger_count=self.runner_argument.node_expansion_trigger_count,
+            encoder=self.encoder,
+        )
+        self.knowledge_base_snapshots = {
+            k: v for k, v in self.knowledge_base_snapshots.items()
+            if k <= target_turn_count
+        }
+
     def to_dict(self):
         return {
             "runner_argument": self.runner_argument.to_dict(),
@@ -547,6 +571,9 @@ class CoStormRunner:
             "warmstart_conv_archive": [
                 turn.to_dict() for turn in self.warmstart_conv_archive
             ],
+            "knowledge_base_snapshots": {
+                str(k): v for k, v in self.knowledge_base_snapshots.items()
+            },
             "experts": self.discourse_manager.serialize_experts(),
             "knowledge_base": self.knowledge_base.to_dict(),
         }
@@ -570,6 +597,10 @@ class CoStormRunner:
             ConversationTurn.from_dict(turn)
             for turn in data.get("warmstart_conv_archive", [])
         ]
+        costorm_runner.knowledge_base_snapshots = {
+            int(k): v
+            for k, v in data.get("knowledge_base_snapshots", {}).items()
+        }
         costorm_runner.discourse_manager.deserialize_experts(data["experts"])
         costorm_runner.knowledge_base = KnowledgeBase.from_dict(
             data=data["knowledge_base"],
@@ -619,6 +650,7 @@ class CoStormRunner:
                 )
                 self.warmstart_conv_archive = warmstart_conv
                 self.knowledge_base.reorganize()
+                self._save_knowledge_base_snapshot()
             else:
                 if self.knowledge_base is None:
                     self.knowledge_base = KnowledgeBase(
@@ -638,6 +670,7 @@ class CoStormRunner:
                     allow_create_new_node=True,
                     insert_under_root=self.runner_argument.rag_only_baseline_mode,
                 )
+                self._save_knowledge_base_snapshot()
 
     def generate_report(self) -> str:
         """
@@ -707,6 +740,7 @@ class CoStormRunner:
                     utterance_type="Original Question",
                 )
                 self.conversation_history.append(conv_turn)
+                self._save_knowledge_base_snapshot()
             else:
                 with self.logging_wrapper.log_event(
                     f"{cur_turn_name}: get turn policy"
@@ -758,4 +792,5 @@ class CoStormRunner:
                         if self.callback_handler is not None:
                             self.callback_handler.on_mindmap_reorg_start()
                         self.knowledge_base.reorganize()
+                self._save_knowledge_base_snapshot()
         return conv_turn
