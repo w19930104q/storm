@@ -82,11 +82,8 @@ class AnswerQuestionModule(dspy.Module):
         ):
             # retrieve information using retriever
             searched_results: List[Information] = self.retriever.retrieve(
-                list(set(queries)), exclude_urls=[]
+                list(set(queries)), exclude_urls=[], question=question
             )
-        # update storm information meta to include the question
-        for storm_info in searched_results:
-            storm_info.meta["question"] = question
         return queries, searched_results
 
     def forward(

@@ -72,7 +72,14 @@ class StormInformationTable(InformationTable):
             for turn in conv:
                 for storm_info in turn.search_results:
                     if storm_info.url in url_to_info:
-                        url_to_info[storm_info.url].snippets.extend(storm_info.snippets)
+                        existing = url_to_info[storm_info.url]
+                        existing.snippets.extend(storm_info.snippets)
+                        existing.description = storm_info.description or existing.description
+                        existing.title = storm_info.title or existing.title
+                        if storm_info.meta:
+                            for key, value in storm_info.meta.items():
+                                if key not in existing.meta or value:
+                                    existing.meta[key] = value
                     else:
                         url_to_info[storm_info.url] = storm_info
         for url in url_to_info:
@@ -196,11 +203,15 @@ class StormArticle(Article):
                 )  # The citation index starts from 1.
                 self.reference["url_to_info"][url] = storm_info
             else:
-                existing_snippets = self.reference["url_to_info"][url].snippets
-                existing_snippets.extend(storm_info.snippets)
-                self.reference["url_to_info"][url].snippets = list(
-                    set(existing_snippets)
-                )
+                existing = self.reference["url_to_info"][url]
+                existing.snippets.extend(storm_info.snippets)
+                existing.snippets = list(set(existing.snippets))
+                existing.description = storm_info.description or existing.description
+                existing.title = storm_info.title or existing.title
+                if storm_info.meta:
+                    for key, value in storm_info.meta.items():
+                        if key not in existing.meta or value:
+                            existing.meta[key] = value
             citation_idx_mapping[idx + 1] = self.reference["url_to_unified_index"][
                 url
             ]  # The citation index starts from 1.

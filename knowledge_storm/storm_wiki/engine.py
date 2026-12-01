@@ -14,7 +14,7 @@ from .modules.outline_generation import StormOutlineGenerationModule
 from .modules.persona_generator import StormPersonaGenerator
 from .modules.storm_dataclass import StormInformationTable, StormArticle
 from ..interface import Engine, LMConfigs, Retriever
-from ..lm import LitellmModel
+from ..lm import LitellmModel, clear_lm_cache
 from ..utils import FileIOHelper, makeStringRed, truncate_filename
 
 
@@ -374,6 +374,10 @@ class STORMWikiRunner(Engine):
         ), makeStringRed(
             "No action is specified. Please set at least one of --do-research, --do-generate-outline, --do-generate-article, --do-polish-article"
         )
+
+        # Reset LM LRU caches so that a fresh run does not return stale
+        # LLM responses carried over from a previous run in the same process.
+        clear_lm_cache()
 
         self.topic = topic
         self.article_dir_name = truncate_filename(

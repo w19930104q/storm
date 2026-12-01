@@ -54,6 +54,16 @@ litellm.cache = Cache(disk_cache_dir=disk_cache_dir, type="disk")
 LM_LRU_CACHE_MAX_SIZE = 3000
 
 
+def clear_lm_cache():
+    """Clear the LRU caches used by cached_litellm_completion and cached_litellm_text_completion.
+
+    Call this between independent STORM runs to prevent stale LLM responses from
+    leaking across topic/question changes when reusing the same process.
+    """
+    cached_litellm_completion.cache_clear()
+    cached_litellm_text_completion.cache_clear()
+
+
 class LM:
     def __init__(
         self,

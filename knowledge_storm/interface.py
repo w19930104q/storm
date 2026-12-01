@@ -286,7 +286,10 @@ class Retriever:
         return name_to_usage
 
     def retrieve(
-        self, query: Union[str, List[str]], exclude_urls: List[str] = []
+        self,
+        query: Union[str, List[str]],
+        exclude_urls: List[str] = [],
+        question: str = "",
     ) -> List[Information]:
         queries = query if isinstance(query, list) else [query]
         to_return = []
@@ -305,6 +308,8 @@ class Retriever:
                     )
                 storm_info = Information.from_dict(data)
                 storm_info.meta["query"] = q
+                if question:
+                    storm_info.meta["question"] = question
                 local_to_return.append(storm_info)
             return local_to_return
 

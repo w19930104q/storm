@@ -212,7 +212,9 @@ class TopicExpert(dspy.Module):
             queries = queries[: self.max_search_queries]
             # Search
             searched_results: List[Information] = self.retriever.retrieve(
-                list(set(queries)), exclude_urls=[ground_truth_url]
+                list(set(queries)),
+                exclude_urls=[ground_truth_url],
+                question=question,
             )
             if len(searched_results) > 0:
                 # Evaluate: Simplify this part by directly using the top 1 snippet.
