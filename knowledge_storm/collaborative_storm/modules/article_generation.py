@@ -28,7 +28,9 @@ class ArticleGenerationModule(dspy.Module):
         for index in sorted(list(all_citation_index)):
             info = knowledge_base.info_uuid_to_info_dict[index]
             snippet = info.snippets[0]
-            info_text = f"[{index}]: {snippet} (Question: {info.meta['question']}. Query: {info.meta['query']})"
+            url = info.url if info.url else "N/A"
+            title = info.title if info.title else "N/A"
+            info_text = f"[{index}]: {snippet} (Title: {title}. URL: {url}. Question: {info.meta['question']}. Query: {info.meta['query']})"
             cur_snippet_length = len(info_text.split())
             if cur_snippet_length + cur_word_count > max_words:
                 break
@@ -104,7 +106,24 @@ class ArticleGenerationModule(dspy.Module):
         for child in knowledge_base.root.children:
             to_return.extend(helper(child, level=1))
 
-        return "\n".join(to_return)
+        report = "\n".join(to_return)
+
+        # Generate reference section mapping citation indices to source URLs
+        all_cited_indices = set()
+        for node in all_nodes:
+            all_cited_indices.update(node.collect_all_content())
+
+        if all_cited_indices:
+            reference_lines = ["\n# References"]
+            for index in sorted(all_cited_indices):
+                info = knowledge_base.info_uuid_to_info_dict.get(index)
+                if info is not None:
+                    url = info.url if info.url else "N/A"
+                    title = info.title if info.title else "N/A"
+                    reference_lines.append(f"[{index}]: [{title}]({url})")
+            report += "\n".join(reference_lines)
+
+        return report
 
 
 class WriteSection(dspy.Signature):
