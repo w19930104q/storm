@@ -272,9 +272,9 @@ class StormArticle(Article):
             if len(references) > 0:
                 max_ref_num = max(references)
                 if max_ref_num > len(current_section_info_list):
-                    for i in range(len(current_section_info_list), max_ref_num + 1):
-                        current_section_content = current_section_content.replace(
-                            f"[{i}]", ""
+                    for i in range(len(current_section_info_list) + 1, max_ref_num + 1):
+                        current_section_content = re.sub(
+                            r"\[" + str(i) + r"\](?!\d)", "", current_section_content
                         )
                         if i in references:
                             references.remove(i)
@@ -371,7 +371,31 @@ class StormArticle(Article):
         result = [i.strip() for i in result if i is not None and i.strip()]
         return "\n\n".join(result)
 
+    def remove_hallucinated_citations(self):
+        """Remove citation markers in text that have no corresponding reference entry."""
+        valid_indices = set(self.reference["url_to_unified_index"].values())
+
+        def _clean_node(node):
+            if node is None:
+                return
+            if node.content is not None and node.content:
+                all_cites = set(
+                    ArticleTextProcessing.parse_citation_indices(node.content)
+                )
+                hallucinated = all_cites - valid_indices
+                for bad_idx in sorted(hallucinated, reverse=True):
+                    node.content = re.sub(
+                        r"\[" + str(bad_idx) + r"\](?!\d)", "", node.content
+                    )
+            for child in node.children:
+                _clean_node(child)
+
+        _clean_node(self.root)
+
     def reorder_reference_index(self):
+        # First strip any hallucinated citations (indices not in reference dict)
+        self.remove_hallucinated_citations()
+
         # pre-order traversal to get order of references appear in the article
         ref_indices = []
 
@@ -385,7 +409,7 @@ class StormArticle(Article):
                     pre_order_find_index(child)
 
         pre_order_find_index(self.root)
-        # constrcut index mapping
+        # construct index mapping
         ref_index_mapping = {}
         for ref_index in ref_indices:
             if ref_index not in ref_index_mapping:

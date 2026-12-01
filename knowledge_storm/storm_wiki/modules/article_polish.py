@@ -40,7 +40,10 @@ class StormArticlePolishingModule(ArticlePolishingModule):
 
         article_text = draft_article.to_string()
         polish_result = self.polish_page(
-            topic=topic, draft_page=article_text, polish_whole_page=remove_duplicate
+            topic=topic,
+            draft_page=article_text,
+            polish_whole_page=remove_duplicate,
+            reference_dict=draft_article.reference,
         )
         lead_section = f"# summary\n{polish_result.lead_section}"
         polished_article = "\n\n".join([lead_section, polish_result.page])
@@ -49,6 +52,7 @@ class StormArticlePolishingModule(ArticlePolishingModule):
         )
         polished_article = copy.deepcopy(draft_article)
         polished_article.insert_or_create_section(article_dict=polished_article_dict)
+        # post_processing handles citation validation, hallucination removal, and reordering
         polished_article.post_processing()
         return polished_article
 
@@ -66,9 +70,17 @@ class WriteLeadSection(dspy.Signature):
 
 
 class PolishPage(dspy.Signature):
-    """You are a faithful text editor that is good at finding repeated information in the article and deleting them to make sure there is no repetition in the article. You won't delete any non-repeated part in the article. You will keep the inline citations and article structure (indicated by "#", "##", etc.) appropriately. Do your job for the following article."""
+    """You are a faithful text editor that is good at finding repeated information in the article and deleting them to make sure there is no repetition in the article. You won't delete any non-repeated part in the article. You will keep the inline citations and article structure (indicated by "#", "##", etc.) appropriately. Do your job for the following article.
+
+    Important citation rules:
+    - Only use citation numbers [1], [2], ... that appear in the "Reference mapping" below.
+    - Do not invent new citation numbers. If a sentence needs a citation, use one from the reference mapping.
+    - Do not change citation numbers — keep them exactly as they appear in the draft.
+    - If you remove a sentence, its citations are removed too (that's fine).
+    - Preserve the reference mapping numbers faithfully; the reference list will be regenerated automatically."""
 
     draft_page = dspy.InputField(prefix="The draft article:\n", format=str)
+    reference_context = dspy.InputField(prefix="Reference mapping (citation number -> URL and title):\n", format=str)
     page = dspy.OutputField(prefix="Your revised article:\n", format=str)
 
 
@@ -84,7 +96,23 @@ class PolishPageModule(dspy.Module):
         self.write_lead = dspy.Predict(WriteLeadSection)
         self.polish_page = dspy.Predict(PolishPage)
 
-    def forward(self, topic: str, draft_page: str, polish_whole_page: bool = True):
+    @staticmethod
+    def _build_reference_context(reference_dict):
+        """Build a compact reference mapping string for the LLM prompt."""
+        url_to_idx = reference_dict.get("url_to_unified_index", {})
+        url_to_info = reference_dict.get("url_to_info", {})
+        lines = []
+        for url, idx in sorted(url_to_idx.items(), key=lambda x: x[1]):
+            info = url_to_info.get(url)
+            title = info.title if info and info.title else url
+            lines.append(f"[{idx}] {title} ({url})")
+        return "\n".join(lines) if lines else "(no references)"
+
+    def forward(self, topic: str, draft_page: str, polish_whole_page: bool = True,
+                reference_dict: dict = None):
+        # Build reference context for the LLM
+        ref_context = self._build_reference_context(reference_dict or {})
+
         # NOTE: Change show_guidelines to false to make the generation more robust to different LM families.
         with dspy.settings.context(lm=self.write_lead_engine, show_guidelines=False):
             lead_section = self.write_lead(
@@ -95,7 +123,10 @@ class PolishPageModule(dspy.Module):
         if polish_whole_page:
             # NOTE: Change show_guidelines to false to make the generation more robust to different LM families.
             with dspy.settings.context(lm=self.polish_engine, show_guidelines=False):
-                page = self.polish_page(draft_page=draft_page).page
+                page = self.polish_page(
+                    draft_page=draft_page,
+                    reference_context=ref_context,
+                ).page
         else:
             page = draft_page
 

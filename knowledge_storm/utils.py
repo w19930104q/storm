@@ -443,8 +443,10 @@ class ArticleTextProcessing:
             except Exception as e:
                 max_ref_num = 0
             if max_ref_num > len(turn.search_results):
-                for i in range(len(turn.search_results), max_ref_num + 1):
-                    turn.agent_utterance = turn.agent_utterance.replace(f"[{i}]", "")
+                for i in range(len(turn.search_results) + 1, max_ref_num + 1):
+                    turn.agent_utterance = re.sub(
+                        r"\[" + str(i) + r"\](?!\d)", "", turn.agent_utterance
+                    )
             turn.agent_utterance = (
                 ArticleTextProcessing.remove_uncompleted_sentences_with_citations(
                     turn.agent_utterance
@@ -540,12 +542,15 @@ class ArticleTextProcessing:
     @staticmethod
     def update_citation_index(s, citation_map):
         """Update citation index in the string based on the citation map."""
-        for original_citation in citation_map:
-            s = s.replace(
-                f"[{original_citation}]", f"__PLACEHOLDER_{original_citation}__"
+        for original in sorted(citation_map, reverse=True):
+            s = re.sub(
+                r"\[" + str(original) + r"\](?!\d)",
+                f"__PLACEHOLDER_{original}__",
+                s,
             )
         for original_citation, unify_citation in citation_map.items():
-            s = s.replace(f"__PLACEHOLDER_{original_citation}__", f"[{unify_citation}]")
+            target = f"__PLACEHOLDER_{original_citation}__"
+            s = s.replace(target, f"[{unify_citation}]")
 
         return s
 
